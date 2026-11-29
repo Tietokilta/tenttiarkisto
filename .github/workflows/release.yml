@@ -1,0 +1,77 @@
+name: Release
+# Everything that ships from master: run checks.yml, then build and push the
+# Docker image and deploy it to Azure.
+on:
+  push:
+    branches:
+      - master
+
+# Runs queue instead of cancelling each other, so a newer push never stops a
+# push or deploy halfway. GitHub keeps at most one pending run per group: when
+# a third push arrives while one run is in progress and another is waiting,
+# the waiting run is replaced by the newer one, which ships its commits too.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  image: ghcr.io/tietokilta/tenttiarkisto
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  build-and-push:
+    name: Push Docker image to GitHub Packages
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # The image the checks job built and checked; this job does not rebuild.
+      - name: Download image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      # skopeo copies the OCI archive's blobs and manifests as they are, so the
+      # published image has the same digest as the checked one.
+      - name: Push
+        env:
+          CREDS: ${{ github.repository_owner }}:${{ secrets.GITHUB_TOKEN }}
+          ARCHIVE: ${{ runner.temp }}/image.tar
+        run: |
+          for TAG in "sha-$GITHUB_SHA" latest; do
+            skopeo copy --all --preserve-digests --dest-creds "$CREDS" \
+              "oci-archive:$ARCHIVE" "docker://$image:$TAG"
+          done
+
+  deploy:
+    name: Deploy to Azure
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    # One deploy to the app at a time, never cancelled halfway.
+    concurrency:
+      group: deploy-tenttiarkisto-prod-app
+      cancel-in-progress: false
+    # The login uses the AZURE_CREDENTIALS client secret and needs no token
+    # permissions. Switching to OIDC adds id-token: write here.
+    permissions: {}
+    steps:
+      - name: Login via Azure CLI
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
+        with:
+          app-name: tenttiarkisto-prod-app
+          images: ${{ env.image }}:sha-${{ github.sha }}
+      # No post-deploy wait: the app exposes no health or version endpoint
+      # that reports the commit it serves.
