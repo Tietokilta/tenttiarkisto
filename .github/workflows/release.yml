@@ -1,0 +1,79 @@
+name: Release
+# Everything that ships from master: run checks.yml, then build and push the
+# Docker image and deploy it to Azure.
+on:
+  push:
+    branches:
+      - master
+
+# Runs queue instead of cancelling each other, so a newer push never stops a
+# push or deploy halfway. GitHub keeps at most one pending run per group: when
+# a third push arrives while one run is in progress and another is waiting,
+# the waiting run is replaced by the newer one, which ships its commits too.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  image: ghcr.io/tietokilta/tenttiarkisto
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  build-and-push:
+    name: Push Docker image to GitHub Packages
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Restores the layer cache saved by the checks job; this job never saves.
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          cache-from: type=gha
+          tags: |
+            ${{ env.image }}:sha-${{ github.sha }}
+            ${{ env.image }}:latest
+
+  deploy:
+    name: Deploy to Azure
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    # One deploy to the app at a time, never cancelled halfway.
+    concurrency:
+      group: deploy-tenttiarkisto-prod-app
+      cancel-in-progress: false
+    # The login uses the AZURE_CREDENTIALS client secret and needs no token
+    # permissions. Switching to OIDC adds id-token: write here.
+    permissions: {}
+    steps:
+      - name: Login via Azure CLI
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
+        with:
+          app-name: tenttiarkisto-prod-app
+          images: ${{ env.image }}:sha-${{ github.sha }}
+      # No post-deploy wait: the app exposes no health or version endpoint
+      # that reports the commit it serves.
