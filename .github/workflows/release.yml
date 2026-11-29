@@ -60,14 +60,19 @@ jobs:
     concurrency:
       group: deploy-tenttiarkisto-prod-app
       cancel-in-progress: false
-    # The login uses the AZURE_CREDENTIALS client secret and needs no token
-    # permissions. Switching to OIDC adds id-token: write here.
-    permissions: {}
+    permissions:
+      contents: read
+      # Azure login uses OIDC. Because of the environment above, the token's
+      # subject is repo:Tietokilta/tenttiarkisto:environment:production,
+      # which is what the federated credential in Tietokilta/infra trusts.
+      id-token: write
     steps:
       - name: Login via Azure CLI
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - uses: azure/webapps-deploy@02a81bead70021f5284939794bcec79c271ab383 # v3.0.8
         with:
