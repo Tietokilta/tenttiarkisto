@@ -79,4 +79,9 @@ jobs:
           app-name: tenttiarkisto-prod-app
           images: ${{ env.image }}:sha-${{ github.sha }}
       # No post-deploy wait: the app exposes no health or version endpoint
-      # that reports the commit it serves.
+      # that reports the commit it serves, so this run turns green when
+      # webapps-deploy returns, before App Service has switched containers.
+      # Adding the wait needs the commit baked into the image (a build arg
+      # passed by checks.yml) and an endpoint that returns it, such as
+      # /health answering with the commit. Then poll it here until it reports
+      # this run's commit, as Tietokilta/laskugeneraattori's release.yml does.
