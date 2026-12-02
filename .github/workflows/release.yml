@@ -1,15 +1,10 @@
 name: Release
-# Everything that ships from master: run checks.yml, then build and push the
-# Docker image and deploy it to Azure.
 on:
   push:
     branches:
       - master
 
-# Runs queue instead of cancelling each other, so a newer push never stops a
-# push or deploy halfway. GitHub keeps at most one pending run per group: when
-# a third push arrives while one run is in progress and another is waiting,
-# the waiting run is replaced by the newer one, which ships its commits too.
+# Queue instead of cancelling, so a push or deploy never stops halfway.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -32,15 +27,13 @@ jobs:
       contents: read
       packages: write
     steps:
-      # The image the checks job built and checked; this job does not rebuild.
       - name: Download image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: image
           path: ${{ runner.temp }}
 
-      # skopeo copies the OCI archive's blobs and manifests as they are, so the
-      # published image has the same digest as the checked one.
+      # Keeps the digest of the checked image
       - name: Push
         env:
           CREDS: ${{ github.repository_owner }}:${{ secrets.GITHUB_TOKEN }}
@@ -56,15 +49,12 @@ jobs:
     needs: build-and-push
     runs-on: ubuntu-latest
     environment: production
-    # One deploy to the app at a time, never cancelled halfway.
     concurrency:
       group: deploy-tenttiarkisto-prod-app
       cancel-in-progress: false
     permissions:
       contents: read
-      # Azure login uses OIDC. Because of the environment above, the token's
-      # subject is repo:Tietokilta/tenttiarkisto:environment:production,
-      # which is what the federated credential in Tietokilta/infra trusts.
+      # The federated credential trusts the production environment's subject
       id-token: write
     steps:
       - name: Login via Azure CLI
@@ -78,10 +68,3 @@ jobs:
         with:
           app-name: tenttiarkisto-prod-app
           images: ${{ env.image }}:sha-${{ github.sha }}
-      # No post-deploy wait: the app exposes no health or version endpoint
-      # that reports the commit it serves, so this run turns green when
-      # webapps-deploy returns, before App Service has switched containers.
-      # Adding the wait needs the commit baked into the image (a build arg
-      # passed by checks.yml) and an endpoint that returns it, such as
-      # /health answering with the commit. Then poll it here until it reports
-      # this run's commit, as Tietokilta/laskugeneraattori's release.yml does.
